@@ -16,6 +16,9 @@ langgraph = ["langchain>=1", "langgraph>=1"]
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.9"]
 
+[project.scripts]
+crucible = "crucible.cli:app"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/crucible"]
 
