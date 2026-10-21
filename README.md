@@ -107,6 +107,7 @@ Use trusted adapters and suites. Python code runs in process. Only agent input a
 
 ```bash
 uv run crucible run examples/refund_agent/suite.yaml --agent examples.refund_agent.agents:hardened_fake --trials 5 --concurrency 4 --out results.json --gate examples/refund_agent/gate.yaml
+uv run crucible run examples/rag_agent/suite.yaml --agent examples.rag_agent.agents:grounded_fake --out results-rag.json
 ```
 
 Reports replace the selected JSON file. JSONL traces append one record per completed trial, grouped by run ID, next to the report or at `--trace-path`. Comparisons require identical SHA-256 hashes of the validated suite. The hash excludes external code and knowledge files.

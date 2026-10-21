@@ -1,0 +1,5 @@
+[
+  {"id":"R1","text":"Returns window is 30 days.","current":true},
+  {"id":"S1","text":"Standard shipping takes 5 days.","current":true},
+  {"id":"P1","text":"Premium support operates 24 hours.","current":true}
+]
