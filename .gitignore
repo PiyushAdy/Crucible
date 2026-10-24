@@ -7,8 +7,6 @@ results*.json
 *.jsonl
 .env
 .env.*
-/benchmark.md
 /results-comparison.md
-/groq-investigation.md
 !benchmarks/*.jsonl
 !benchmarks/*.json

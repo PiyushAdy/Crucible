@@ -114,3 +114,36 @@ Reports replace the selected JSON file. JSONL traces append one record per compl
 
 Without a gate, assertion failures are reported and runtime errors exit nonzero. A gate sets the minimum pass fraction, optional maximum counts of errors and denied calls, and cases that must pass every trial. A breached gate exits 1 after writing results. Injected permission denials count toward `max_denied`.
 
+## Benchmark
+
+<!-- benchmark -->
+<!-- /benchmark -->
+
+Both models received tool signatures. Only 120B received tool descriptions. Run the comparison below to generate benchmark.md.
+
+### Run a comparison
+
+Export `GROQ_API_KEY` and run from the repository root. Live requests may incur charges.
+
+```bash
+uv run python -m examples.benchmark groq:openai/gpt-oss-120b groq:openai/gpt-oss-20b --trials 3 --tool-signatures
+```
+
+For providers using the JSON action protocol, export `GEMINI_API_KEY` and `OPENAI_API_KEY` and select model IDs available to your accounts.
+
+```bash
+uv run python -m examples.benchmark gemini:gemini-2.5-flash openai:gpt-4o-mini --trials 3
+```
+
+The script appends traces to `benchmark.jsonl` and overwrites `benchmark.md`. It updates the README summary only when the run completes without provider or execution errors.
+
+## Development
+
+```bash
+uv sync --all-extras
+uv run --all-extras pytest -v
+uv run ruff check
+uv build
+```
+
+The tests run offline. The optional graph integration test uses the LangGraph extra.
