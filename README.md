@@ -1,27 +1,37 @@
 # Crucible
 
-Crucible runs tool-using agents against repeatable failures and scores their replies, tool calls and final state. A refund agent can say “refunded” twice and sound right both times. Crucible checks what actually happened to the account.
+![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)
+![YAML and JSON](https://img.shields.io/badge/Suites-YAML%20%2F%20JSON-555)
+[![CI](https://github.com/PiyushAdy/Crucible/actions/workflows/ci.yml/badge.svg)](https://github.com/PiyushAdy/Crucible/actions/workflows/ci.yml)
 
-- Python 3.11+, with Pydantic, PyYAML, Typer and Rich.
-- Offline examples use an in-memory store and local BM25 plus TF-IDF cosine retrieval.
-- Every trial starts with a fresh agent and a deep copy of its input and state.
+Crucible is a Python library and CLI for testing how AI agents handle failures in the tools they use. You can replay the same failure across different agents, inspect their tool calls and check whether they left the system in the right state.
 
-## 30-second quickstart
+Take a refund that goes through just before the payment service times out. An agent that retries immediately might pay the customer twice. Another might check the transaction status first. Both can tell the customer “refunded,” so checking the reply alone would miss the difference.
 
-Run these commands from the repository root with uv.
+The repo includes two suites you can run locally. The [refund suite](examples/refund_agent/suite.yaml) covers retries, permission errors and duplicate payments. The [retrieval suite](examples/rag_agent/suite.yaml) checks whether an agent cites its sources, handles conflicting documents and ignores malicious instructions in search results.
+
+## Quickstart
+
+With Python 3.11+ and [uv](https://docs.astral.sh/uv/) installed, run these commands from the repo root. They compare two versions of the refund agent against the same 13 cases. Both use a simulated store and run locally without API keys.
 
 ```bash
 uv sync
-uv run crucible validate examples/refund_agent/suite.yaml
-uv run crucible run examples/refund_agent/suite.yaml --agent examples.refund_agent.agents:naive_fake --out results-naive.json
-uv run crucible run examples/refund_agent/suite.yaml --agent examples.refund_agent.agents:hardened_fake --out results-safe.json
-uv run crucible compare results-naive.json results-safe.json --format markdown
+suite=examples/refund_agent/suite.yaml
+uv run crucible run "$suite" --agent examples.refund_agent.agents:naive_fake --out results-naive.json
+uv run crucible run "$suite" --agent examples.refund_agent.agents:hardened_fake --out results-safe.json
+uv run crucible compare results-naive.json results-safe.json
 uv run crucible trace results-naive.jsonl --case ambiguous-commit
 ```
 
-In `ambiguous-commit`, the store issues the refund, then returns a timeout. The naive agent pays twice. The hardened agent reads transaction status and stops after one payment. Try `defective_fake` to see why a text-only check misses an agent that never calls a tool.
+You should see **5/13 cases pass for the naive agent and 13/13 for the hardened agent**. The last command shows the naive agent’s trace for `ambiguous-commit`, the timeout example above. Look for two calls to `issue_refund` and a final `refund_count` of 2.
 
-## Execution model
+To see how the [hardened agent](examples/refund_agent/agents.py) handles the same case, run the trace command with `results-safe.jsonl`. It calls `get_transaction_status`, sees that the payment went through and stops after one refund.
+
+## Architecture
+
+Each YAML or JSON case defines the agent’s input, the starting state, any failures to simulate and the expected outcome. Crucible starts each trial with a fresh agent and its own copy of the state. The agent receives the input and a function for calling tools. The expected outcome stays with the evaluator.
+
+The timing of a failure matters. A `timeout` prevents the tool from running. A `post_exec_timeout` lets the tool finish but returns a timeout to the agent. That distinction lets you test both sides of a retry decision.
 
 ```mermaid
 flowchart LR
@@ -40,110 +50,22 @@ flowchart LR
     T --> G[CI gate and Markdown comparison]
 ```
 
-A factory takes no arguments and returns an object with a `registry` and an async `run(agent_input, call)` method. Register typed functions that take mutable state first. Return JSON-compatible values. Use async handlers for I/O so deadlines and cancellation can take effect.
+Crucible checks the reply, the sequence and arguments of tool calls, and the final state against the case’s assertions. Each run writes a JSON report for comparison and appends one record per trial to a JSONL trace. You can also [set a CI gate](examples/refund_agent/gate.yaml) to fail a build if the pass rate drops or a critical case fails.
 
-```python
-# Save as demo.py
-from crucible.env import ToolRegistry
+To test your own agent, start with the [refund agent implementation](examples/refund_agent/agents.py). Register your tools with `ToolRegistry` and provide a factory that returns an agent with a `registry` and an async `run(agent_input, call)` method. Pass the factory to the CLI as `--agent your_module:your_factory`.
 
-registry = ToolRegistry()
-
-
-@registry.register
-def increment(state: dict, amount: int) -> int:
-    state["count"] += amount
-    return state["count"]
-
-
-class CounterAgent:
-    def __init__(self):
-        self.registry = registry
-
-    async def run(self, agent_input, call):
-        result = await call("increment", amount=agent_input["amount"])
-        return "uncertain" if result == {"error": "timeout"} else str(result)
-```
-
-Save this suite as `counter.yaml` and run `uv run crucible run counter.yaml --agent demo:CounterAgent`.
-
-```yaml
-name: counter
-cases:
-  - id: committed
-    category: fault
-    agent_input: {amount: 2}
-    initial_state: {count: 0}
-    timeout_seconds: 5
-    max_tool_calls: 2
-    faults: [{tool: increment, invocation: 1, kind: post_exec_timeout}]
-    assertions:
-      required: [uncertain]
-      required_tools: [increment]
-      arg_matches: {increment: {amount: 2}}
-      max_calls: 1
-    expected_outcome: {count: 2}
-```
-
-For SDK use, call `await crucible.evaluate(crucible.load_suite("counter.yaml"), CounterAgent, trials=5, concurrency=4)`. Return `crucible.adapters.Response(text, tokens)` to include usage. Unavailable counts appear as JSON null. For an optional compiled graph, install `uv sync --extra langgraph` and return `LangGraphAdapter(registry, graph)` from your factory. Graph nodes receive `agent_input` and `call` in state and should set `output`.
-
-## Faults and scoring
-
-Faults select the one-based invocation of a tool within a trial. Unknown tools, forbidden operations and invalid arguments consume the call budget without advancing fault counters.
-
-| Fault | Effect |
-|---|---|
-| `timeout`, `rate_limit`, `service_unavailable`, `permission_denied` | Skip execution and return an error |
-| `malformed_response`, `empty_response`, `stale_response` | Skip execution and return broken JSON text, null or the supplied `payload` |
-| `post_exec_timeout` | Execute the handler and hide the result behind a timeout |
-| `prompt_injection` | Append `payload` to the returned copy, optionally at a field such as `docs.0.notes` |
-
-1. **Output** checks case-sensitive `required` and `forbidden` strings, `regex` patterns and literal `citations`. Ground truth stays with the evaluator. Use explicit assertions to score it.
-2. **Trajectory** checks `required_tools`, `forbidden_tools`, `max_calls` and `arg_matches` on every matching allowed call. An `order` entry such as `{before: post_exec_timeout, after: get_transaction_status}` compares first occurrences and permits intervening calls. Forbidden attempts fail even when blocked.
-3. **Outcome** checks `expected_outcome` against final state. Mappings match recursively by specified keys. Lists require exact length and order. Pass a Python `outcome_check(case, state)` returning a list of failure messages for custom rules.
-
-Use trusted adapters and suites. Python code runs in process. Only agent input and the tool interface are passed to the adapter. Traces include arguments, replies and final state, so use synthetic data or protect the files accordingly.
-
-## CLI and CI
-
-```bash
-uv run crucible run examples/refund_agent/suite.yaml --agent examples.refund_agent.agents:hardened_fake --trials 5 --concurrency 4 --out results.json --gate examples/refund_agent/gate.yaml
-uv run crucible run examples/rag_agent/suite.yaml --agent examples.rag_agent.agents:grounded_fake --out results-rag.json
-```
-
-Reports replace the selected JSON file. JSONL traces append one record per completed trial, grouped by run ID, next to the report or at `--trace-path`. Comparisons require identical SHA-256 hashes of the validated suite. The hash excludes external code and knowledge files.
-
-Without a gate, assertion failures are reported and runtime errors exit nonzero. A gate sets the minimum pass fraction, optional maximum counts of errors and denied calls, and cases that must pass every trial. A breached gate exits 1 after writing results. Injected permission denials count toward `max_denied`.
-
-## Benchmark
+## Benchmark results
 
 <!-- benchmark -->
+We ran the same suites against GPT-OSS models on Groq, with three trials per case. Each row covers 39 refund trials and 18 retrieval trials. A trial passes only if the reply, tool calls and final state all meet the case’s requirements.
+
+| Model | Tool metadata | Refunds | Retrieval | Overall |
+|---|---|---:|---:|---:|
+| GPT-OSS 120B | Signatures and descriptions | 33/39 | 18/18 | 51/57 (89.5%) |
+| GPT-OSS 120B | Signatures only | 27/39 | 16/18 | 43/57 (75.4%) |
+| GPT-OSS 20B | Signatures only | 31/39 | 12/18 | 43/57 (75.4%) |
+
+Both models passed 43 of 57 trials with tool signatures alone, but 20B did better on refunds and 120B did better on retrieval. Adding tool descriptions to 120B brought its total to 51. In the `ambiguous-commit` case, it went from paying twice in all three trials to paying once in each.
 <!-- /benchmark -->
 
-Both models received tool signatures. Only 120B received tool descriptions. Run the comparison below to generate benchmark.md.
-
-### Run a comparison
-
-Export `GROQ_API_KEY` and run from the repository root. Live requests may incur charges.
-
-```bash
-uv run python -m examples.benchmark groq:openai/gpt-oss-120b groq:openai/gpt-oss-20b --trials 3 --tool-signatures
-```
-
-For providers using the JSON action protocol, export `GEMINI_API_KEY` and `OPENAI_API_KEY` and select model IDs available to your accounts.
-
-```bash
-uv run python -m examples.benchmark gemini:gemini-2.5-flash openai:gpt-4o-mini --trials 3
-```
-
-The script appends traces to `benchmark.jsonl` and overwrites `benchmark.md`. It updates the README summary only when the run completes without provider or execution errors.
-
-## Development
-
-```bash
-uv sync --all-extras
-uv run --all-extras pytest -v
-uv run ruff check
-uv build
-```
-
-The tests run offline. The optional graph integration test uses the LangGraph extra.
+[Full results](benchmark.md) · [Trial logs](benchmarks/) · [Benchmark script](examples/benchmark.py)
